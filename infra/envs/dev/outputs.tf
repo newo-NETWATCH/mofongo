@@ -3,6 +3,11 @@ output "api_invoke_url" {
   value       = module.api.invoke_url
 }
 
+output "web_url" {
+  description = "Public URL of the web app (CloudFront). The site's one origin."
+  value       = module.web_hosting.url
+}
+
 output "cognito_user_pool_id" {
   description = "Cognito user pool ID."
   value       = module.cognito.user_pool_id
