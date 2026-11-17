@@ -9,5 +9,5 @@ module "api" {
   lambda_function_name  = module.api_lambda.function_name
   cognito_user_pool_arn = module.cognito.user_pool_arn
 
-  cors_origin = var.cors_origin
+  cors_origin = local.site_origin
 }

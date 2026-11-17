@@ -16,5 +16,5 @@ module "api_lambda" {
   cognito_user_pool_id  = module.cognito.user_pool_id
   cognito_app_client_id = module.cognito.app_client_id
 
-  cors_origin = var.cors_origin
+  cors_origin = local.site_origin
 }

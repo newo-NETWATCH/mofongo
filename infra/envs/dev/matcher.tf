@@ -20,7 +20,7 @@ module "matcher" {
 
   alerts_topic_arn = module.alerts_topic.topic_arn
 
-  # The email links to <site_url>/reports/<reportId>. cors_origin is the one web origin of the site,
-  # so it is the same value; it becomes the CloudFront URL once the web app is deployed.
-  site_url = var.cors_origin
+  # The email links to <site_url>/reports/<reportId>: the site's own origin, which is the
+  # CloudFront URL (local.site_origin, defined in web.tf).
+  site_url = local.site_origin
 }
