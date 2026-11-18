@@ -57,12 +57,12 @@ data "aws_iam_policy_document" "tagger" {
     resources = ["arn:${data.aws_partition.current.partition}:s3:::${var.photos_bucket}/photos/*"]
   }
 
-  # Write clipTags, tagStatus, taggedAt and tagError on an item (data-model 4.1). UpdateItem
-  # only, on the table ARN only, not its indexes. The worker's update is conditional, so it needs
-  # no GetItem, PutItem or DeleteItem.
+  # Read an item for the needs_tags pre-check (store.py) and write clipTags, tagStatus, taggedAt
+  # and tagError (data-model 4.1). GetItem + UpdateItem on the table ARN only, not its indexes.
+  # The update is conditional, so no PutItem or DeleteItem.
   statement {
-    sid       = "WriteItemTags"
-    actions   = ["dynamodb:UpdateItem"]
+    sid       = "ReadAndTagItem"
+    actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
     resources = [var.items_table_arn]
   }
 
