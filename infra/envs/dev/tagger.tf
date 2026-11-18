@@ -17,8 +17,9 @@ module "tagger" {
   items_table_name = module.dynamodb.table_names.items
   items_table_arn  = module.dynamodb.table_arns.items
 
-  # envs/dev -> repo root worker/. Zipped into user_data and unpacked on first boot.
-  worker_dir        = abspath("${path.module}/../../../worker")
+  # build/worker holds only the worker's runtime modules (scripts/build-worker.ps1), so the zip
+  # stays inside EC2's 16 KB user_data limit. It is unpacked to /opt/mofongo/worker on first boot.
+  worker_dir        = abspath("${path.module}/../../../build/worker")
   worker_entrypoint = "worker.py"
 
   # Option A (default true): outbound 443 via the NAT gateway. See vpc.tf for the option B path.
