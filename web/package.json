@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "amazon-cognito-identity-js": "^6.3.22",
     "oidc-client-ts": "3.1.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",

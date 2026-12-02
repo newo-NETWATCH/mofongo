@@ -10,7 +10,8 @@
   --danger-bg: #fdecec;
   --info-bg: #eaf3f0;
   --radius: 8px;
-  --gutter: 16px;
+  --gutter: 20px;
+  --maxw: none;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -39,8 +40,8 @@ body {
   font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
-h1 { font-size: 1.6rem; margin: 0 0 0.75rem; }
-h2 { font-size: 1.25rem; margin: 1.25rem 0 0.5rem; }
+h1 { font-size: clamp(1.7rem, 1.2rem + 1.8vw, 2.6rem); margin: 0 0 0.75rem; }
+h2 { font-size: clamp(1.2rem, 1.05rem + 0.7vw, 1.6rem); margin: 1.25rem 0 0.5rem; }
 a { color: var(--accent); }
 img { max-width: 100%; display: block; }
 
@@ -48,9 +49,10 @@ img { max-width: 100%; display: block; }
 
 /* Layout */
 .page {
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 1.25rem var(--gutter) 3rem;
+  width: 100%;
+  max-width: var(--maxw);
+  margin: 0;
+  padding: var(--gutter) var(--gutter) 3rem;
 }
 
 .topbar {
@@ -58,9 +60,9 @@ img { max-width: 100%; display: block; }
   border-bottom: 1px solid var(--border);
 }
 .topbar-inner {
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 0.5rem var(--gutter);
+  max-width: var(--maxw);
+  margin: 0;
+  padding: 0.6rem var(--gutter);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -92,12 +94,12 @@ button.primary, .button.primary {
 }
 button.danger { color: var(--danger); border-color: var(--danger); }
 
-.form { display: grid; gap: 1rem; max-width: 36rem; }
+.form { display: grid; gap: 1rem; max-width: 44rem; }
 .field { display: grid; gap: 0.25rem; }
 .field label, .field legend { font-weight: 600; }
 .field .hint { color: var(--muted); font-size: 0.875rem; }
 fieldset.field { border: 0; padding: 0; margin: 0; }
-input[type="text"], input[type="datetime-local"], input[type="file"], select, textarea {
+input[type="text"], input[type="email"], input[type="password"], input[type="search"], input[type="datetime-local"], input[type="file"], select, textarea {
   font: inherit;
   width: 100%;
   padding: 0.5rem 0.6rem;
@@ -111,8 +113,8 @@ textarea { min-height: 6rem; resize: vertical; }
 /* Cards and grid */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: clamp(0.75rem, 2vw, 1.5rem);
 }
 .card {
   background: var(--surface);
@@ -161,7 +163,20 @@ textarea { min-height: 6rem; resize: vertical; }
 }
 .notice-error { background: var(--danger-bg); border-color: var(--danger); color: var(--danger); }
 
-.landing { max-width: 36rem; padding: 2rem 0; }
+.landing { padding: clamp(2rem, 5vw, 4rem) 0; }
+.landing h1 { font-size: clamp(2.2rem, 1.4rem + 3vw, 3.6rem); line-height: 1.08; margin-bottom: 1.1rem; }
+.landing p { font-size: clamp(1.05rem, 1rem + 0.45vw, 1.35rem); color: var(--muted); margin-bottom: 2rem; }
+.landing button.primary { font-size: clamp(1rem, 0.95rem + 0.3vw, 1.2rem); padding: 0.8rem 1.8rem; }
+
+/* Auth screens: a focused, constrained card (not full-bleed like the content pages). */
+.auth { max-width: 26rem; margin: clamp(1.5rem, 6vh, 4rem) auto; }
+.auth h1 { margin-bottom: 1rem; }
+.auth .form { max-width: none; }
+.auth-switch { margin-top: 1.25rem; }
+.linklike {
+  border: 0; background: none; padding: 0; min-height: 0;
+  color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline;
+}
 
 @media (max-width: 480px) {
   .email { display: none; }

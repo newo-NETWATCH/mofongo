@@ -1,7 +1,7 @@
-import { NavLink, Route, Routes } from "react-router-dom";
-import { RequireAuth, currentEmail, signIn, signOut, useAuth } from "./auth";
+import { NavLink, Route, Routes, useNavigate } from "react-router-dom";
+import { RequireAuth, useAuth } from "./auth";
 import { LandingScreen } from "./screens/LandingScreen";
-import { CallbackScreen } from "./screens/CallbackScreen";
+import { SignInScreen, CreateAccountScreen, ConfirmScreen } from "./screens/AuthScreens";
 // The screens below are written by other agents. See src/screens/README.md for the exact names.
 import { BrowseScreen } from "./screens/BrowseScreen";
 import { ItemDetailScreen } from "./screens/ItemDetailScreen";
@@ -13,7 +13,8 @@ import { AlertsScreen } from "./screens/AlertsScreen";
 
 function NavBar() {
   const auth = useAuth();
-  const email = currentEmail(auth);
+  const navigate = useNavigate();
+  const authed = auth.status === "authed";
   const link = ({ isActive }: { isActive: boolean }) => (isActive ? "active" : undefined);
 
   return (
@@ -22,7 +23,7 @@ function NavBar() {
         <NavLink to="/" className="brand">
           Mofongo
         </NavLink>
-        {auth.isAuthenticated && (
+        {authed && (
           <nav aria-label="Main">
             <NavLink to="/" end className={link}>
               Browse
@@ -42,10 +43,10 @@ function NavBar() {
           </nav>
         )}
         <div className="account">
-          {auth.isAuthenticated ? (
+          {authed ? (
             <>
-              {email && <span className="muted email">{email}</span>}
-              <button type="button" onClick={() => void signOut(auth)}>
+              {auth.email && <span className="muted email">{auth.email}</span>}
+              <button type="button" onClick={() => auth.signOut()}>
                 Sign out
               </button>
             </>
@@ -53,8 +54,8 @@ function NavBar() {
             <button
               type="button"
               className="primary"
-              disabled={auth.isLoading}
-              onClick={() => void signIn(auth, "/")}
+              disabled={auth.status === "loading"}
+              onClick={() => navigate("/login")}
             >
               Sign in
             </button>
@@ -68,8 +69,8 @@ function NavBar() {
 /** "/" is the landing page for visitors and Browse for signed-in users. */
 function Home() {
   const auth = useAuth();
-  if (auth.isLoading) return <p className="muted">Loading...</p>;
-  return auth.isAuthenticated ? <BrowseScreen /> : <LandingScreen />;
+  if (auth.status === "loading") return <p className="muted">Loading…</p>;
+  return auth.status === "authed" ? <BrowseScreen /> : <LandingScreen />;
 }
 
 function NotFound() {
@@ -90,7 +91,9 @@ export function App() {
       <main className="page">
         <Routes>
           <Route path="/" element={<Home />} />
-          <Route path="/callback" element={<CallbackScreen />} />
+          <Route path="/login" element={<SignInScreen />} />
+          <Route path="/signup" element={<CreateAccountScreen />} />
+          <Route path="/confirm" element={<ConfirmScreen />} />
           <Route path="/items/:itemId" element={<RequireAuth><ItemDetailScreen /></RequireAuth>} />
           <Route path="/post" element={<RequireAuth><PostItemScreen /></RequireAuth>} />
           {/* "/reports/new" must stay above "/reports/:reportId" (React Router ranks static paths first anyway). */}

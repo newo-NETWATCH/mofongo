@@ -2,7 +2,7 @@
 // Auth: the API wants the Cognito ID TOKEN (token_use "id"), never the access token.
 
 import { config } from "./config";
-import { userManager } from "./auth";
+import { getIdToken } from "./auth";
 import type { Category, Color } from "./vocab";
 
 // ---------- Types (from api/openapi.yaml components) ----------
@@ -160,18 +160,11 @@ export class ApiError extends Error {
 // ---------- Core request ----------
 
 async function idToken(forceRefresh = false): Promise<string> {
-  let user = await userManager.getUser();
-  if (!user || forceRefresh || user.expired) {
-    try {
-      user = await userManager.signinSilent(); // refresh-token grant
-    } catch {
-      user = null;
-    }
-  }
-  if (!user?.id_token) {
+  try {
+    return await getIdToken(forceRefresh);
+  } catch {
     throw new ApiError(401, "You are signed out. Sign in again.");
   }
-  return user.id_token;
 }
 
 async function readError(res: Response): Promise<ApiError> {

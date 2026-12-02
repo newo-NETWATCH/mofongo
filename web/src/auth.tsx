@@ -1,92 +1,198 @@
-import { useEffect, type ReactNode } from "react";
-import { useLocation } from "react-router-dom";
-import { useAuth as useOidcAuth, type AuthContextProps } from "react-oidc-context";
-import { UserManager, WebStorageStateStore, type User } from "oidc-client-ts";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import { Navigate, useLocation } from "react-router-dom";
+import {
+  AuthenticationDetails,
+  CognitoUser,
+  CognitoUserAttribute,
+  CognitoUserPool,
+  type CognitoUserSession,
+} from "amazon-cognito-identity-js";
 import { config } from "./config";
 
-// Authorization-Code + PKCE against the Cognito user pool (public client, no secret).
-// The API needs the ID token (not the access token), see api.ts.
-// One shared UserManager so api.ts can read/refresh the current user outside React.
-export const userManager = new UserManager({
-  authority: config.cognito.authority,
-  client_id: config.cognito.clientId,
-  redirect_uri: config.redirectUri,
-  post_logout_redirect_uri: config.postLogoutUri,
-  response_type: "code",
-  scope: "openid email profile",
-  // sessionStorage: tokens vanish when the tab closes and are not shared across tabs.
-  userStore: new WebStorageStateStore({ store: window.sessionStorage }),
-  automaticSilentRenew: true, // uses the refresh token, no iframe
-  loadUserInfo: false, // everything we need is in the ID token
+// In-app authentication against the Cognito user pool with SRP (the password never leaves the
+// browser in the clear). The API needs the ID token (token_use "id"), never the access token.
+//
+// Tokens live in sessionStorage: they vanish when the tab closes and are not shared across tabs,
+// a smaller XSS exposure than localStorage (aws-auth skill, tokens-and-sessions). The app client
+// is public (no secret) with ALLOW_USER_SRP_AUTH + ALLOW_REFRESH_TOKEN_AUTH and token revocation.
+
+const store = window.sessionStorage;
+
+const pool = new CognitoUserPool({
+  UserPoolId: config.cognito.userPoolId,
+  ClientId: config.cognito.clientId,
+  Storage: store,
 });
 
-/** Props for <AuthProvider>. After the code exchange, drop ?code&state and go back where the user was. */
-export const authProviderProps = {
-  userManager,
-  onSigninCallback: (user: User | void) => {
-    const state = (user && (user.state as { returnTo?: string } | undefined)) || undefined;
-    const target = state?.returnTo && state.returnTo.startsWith("/") ? state.returnTo : "/";
-    window.history.replaceState({}, document.title, target);
-    // BrowserRouter does not see replaceState; nudge it.
-    window.dispatchEvent(new PopStateEvent("popstate"));
-  },
-};
-
-export function useAuth(): AuthContextProps {
-  return useOidcAuth();
+function userFor(email: string): CognitoUser {
+  return new CognitoUser({ Username: email, Pool: pool, Storage: store });
 }
 
-/** The signed-in user's email claim, for display only. */
-export function currentEmail(auth: AuthContextProps): string | undefined {
-  const email = auth.user?.profile?.email;
-  return typeof email === "string" ? email : undefined;
+function emailOf(session: CognitoUserSession, fallback: string): string {
+  const claim = session.getIdToken().payload.email;
+  return typeof claim === "string" ? claim : fallback;
 }
 
-export function signIn(auth: AuthContextProps, returnTo?: string): Promise<void> {
-  return auth.signinRedirect({ state: { returnTo: returnTo ?? "/" } });
-}
+// ---------- Session access for api.ts (outside React) ----------
 
 /**
- * Cognito's discovery document has no end_session_endpoint, so oidc-client-ts cannot sign out by itself.
- * Clear the local user, then send the browser to the hosted /logout endpoint.
- * The logout_uri must be one of the app client's allowed sign-out URLs.
+ * The current ID token for the API. getSession refreshes with the refresh token when the token
+ * has expired; forceRefresh does it unconditionally (used after a 401). Rejects when signed out.
  */
-export async function signOut(auth: AuthContextProps): Promise<void> {
-  await auth.removeUser();
-  const url = new URL(`${config.cognito.domain}/logout`);
-  url.searchParams.set("client_id", config.cognito.clientId);
-  url.searchParams.set("logout_uri", config.postLogoutUri);
-  window.location.assign(url.toString());
+export async function getIdToken(forceRefresh = false): Promise<string> {
+  const user = pool.getCurrentUser();
+  if (!user) throw new Error("signed out");
+
+  const session = await new Promise<CognitoUserSession>((resolve, reject) => {
+    user.getSession((err: Error | null, s: CognitoUserSession | null) =>
+      err || !s ? reject(err ?? new Error("no session")) : resolve(s),
+    );
+  });
+
+  if (!forceRefresh && session.isValid()) {
+    return session.getIdToken().getJwtToken();
+  }
+  const refreshed = await new Promise<CognitoUserSession>((resolve, reject) => {
+    user.refreshSession(session.getRefreshToken(), (err: Error | null, s: CognitoUserSession | null) =>
+      err || !s ? reject(err ?? new Error("refresh failed")) : resolve(s),
+    );
+  });
+  return refreshed.getIdToken().getJwtToken();
 }
 
-/** Wrap authenticated screens. Sends signed-out visitors to the Cognito hosted login. */
-export function RequireAuth({ children }: { children: ReactNode }) {
-  const auth = useOidcAuth();
-  const location = useLocation();
-  const returnTo = location.pathname + location.search;
+// ---------- React context ----------
 
-  const busy = auth.isLoading || !!auth.activeNavigator;
-  const needsLogin = !busy && !auth.isAuthenticated && !auth.error;
+type Status = "loading" | "authed" | "anon";
 
+interface AuthValue {
+  status: Status;
+  email?: string;
+  /** SRP sign-in. Rejects with the Cognito error (err.message is safe to show). */
+  signIn(email: string, password: string): Promise<void>;
+  /** Self sign-up. Resolves when the confirmation code has been emailed. */
+  signUp(email: string, password: string): Promise<void>;
+  /** Confirm the emailed code. */
+  confirm(email: string, code: string): Promise<void>;
+  /** Re-send the confirmation code. */
+  resend(email: string): Promise<void>;
+  signOut(): void;
+}
+
+const AuthContext = createContext<AuthValue | null>(null);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [status, setStatus] = useState<Status>("loading");
+  const [email, setEmail] = useState<string | undefined>();
+
+  // Restore an existing session on load.
   useEffect(() => {
-    if (needsLogin) {
-      void auth.signinRedirect({ state: { returnTo } });
+    const user = pool.getCurrentUser();
+    if (!user) {
+      setStatus("anon");
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needsLogin, returnTo]);
+    user.getSession((err: Error | null, session: CognitoUserSession | null) => {
+      if (err || !session || !session.isValid()) {
+        setStatus("anon");
+        setEmail(undefined);
+        return;
+      }
+      setEmail(emailOf(session, user.getUsername()));
+      setStatus("authed");
+    });
+  }, []);
 
-  if (auth.error) {
-    return (
-      <div className="notice notice-error" role="alert">
-        <p>Sign-in problem: {auth.error.message}</p>
-        <button type="button" onClick={() => void signIn(auth, returnTo)}>
-          Try signing in again
-        </button>
-      </div>
-    );
-  }
-  if (!auth.isAuthenticated) {
-    return <p className="muted">Taking you to sign in...</p>;
+  const signIn = useCallback(
+    (emailArg: string, password: string) =>
+      new Promise<void>((resolve, reject) => {
+        const user = userFor(emailArg);
+        user.authenticateUser(
+          new AuthenticationDetails({ Username: emailArg, Password: password }),
+          {
+            onSuccess: (session) => {
+              setEmail(emailOf(session, emailArg));
+              setStatus("authed");
+              resolve();
+            },
+            onFailure: (err) => reject(err),
+            newPasswordRequired: () =>
+              reject(new Error("This account needs a new password — reset it to continue.")),
+          },
+        );
+      }),
+    [],
+  );
+
+  const signUp = useCallback(
+    (emailArg: string, password: string) =>
+      new Promise<void>((resolve, reject) => {
+        const attributes = [new CognitoUserAttribute({ Name: "email", Value: emailArg })];
+        pool.signUp(emailArg, password, attributes, [], (err) => (err ? reject(err) : resolve()));
+      }),
+    [],
+  );
+
+  const confirm = useCallback(
+    (emailArg: string, code: string) =>
+      new Promise<void>((resolve, reject) => {
+        userFor(emailArg).confirmRegistration(code, true, (err) => (err ? reject(err) : resolve()));
+      }),
+    [],
+  );
+
+  const resend = useCallback(
+    (emailArg: string) =>
+      new Promise<void>((resolve, reject) => {
+        userFor(emailArg).resendConfirmationCode((err) => (err ? reject(err) : resolve()));
+      }),
+    [],
+  );
+
+  const signOut = useCallback(() => {
+    const user = pool.getCurrentUser();
+    setStatus("anon");
+    setEmail(undefined);
+    if (!user) return;
+    // Revoke the refresh token server-side where the session is still valid, else just clear local.
+    user.getSession((err: Error | null, session: CognitoUserSession | null) => {
+      if (!err && session) {
+        user.globalSignOut({ onSuccess: () => {}, onFailure: () => user.signOut() });
+      } else {
+        user.signOut();
+      }
+    });
+  }, []);
+
+  const value = useMemo<AuthValue>(
+    () => ({ status, email, signIn, signUp, confirm, resend, signOut }),
+    [status, email, signIn, signUp, confirm, resend, signOut],
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error("useAuth must be used within <AuthProvider>");
+  return ctx;
+}
+
+/** Gate authenticated screens: send signed-out visitors to the in-app /login (no redirect out). */
+export function RequireAuth({ children }: { children: ReactNode }) {
+  const { status } = useAuth();
+  const location = useLocation();
+  if (status === "loading") return <p className="muted">Loading…</p>;
+  if (status !== "authed") {
+    const returnTo = location.pathname + location.search;
+    return <Navigate to={`/login?returnTo=${encodeURIComponent(returnTo)}`} replace />;
   }
   return <>{children}</>;
 }
