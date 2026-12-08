@@ -9,6 +9,8 @@ function required(name: keyof ImportMetaEnv): string {
 }
 
 export interface AppConfig {
+  /** Dev-only: VITE_MOCK=1 feeds the screens canned data instead of the API. Off in production. */
+  mock: boolean;
   apiBaseUrl: string;
   region: string;
   cognito: {
@@ -22,6 +24,7 @@ export interface AppConfig {
 }
 
 export const config: AppConfig = {
+  mock: (import.meta.env as Record<string, string | undefined>).VITE_MOCK === "1",
   apiBaseUrl: required("VITE_API_BASE_URL").replace(/\/+$/, ""),
   region: required("VITE_AWS_REGION"),
   cognito: {

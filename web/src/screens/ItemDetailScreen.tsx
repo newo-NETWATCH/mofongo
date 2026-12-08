@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { ApiError, api, describeError, type ItemDetail } from "../api";
 import { categoryLabel, colorLabel } from "../vocab";
 import { Photo } from "./Photo";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import "./finder.css";
 
 function formatDate(iso?: string): string {
@@ -26,6 +27,7 @@ export function ItemDetailScreen() {
   const [error, setError] = useState<string | null>(null);
   const [marking, setMarking] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -49,13 +51,14 @@ export function ItemDetailScreen() {
 
   async function markReturned() {
     if (!item) return;
-    if (!window.confirm("Mark this item as returned to its owner?")) return;
     setMarking(true);
     setActionError(null);
     try {
       setItem(await api.markItemReturned(item.itemId));
+      setConfirmOpen(false);
     } catch (err) {
       setActionError(describeError(err));
+      setConfirmOpen(false);
       // 409: already returned elsewhere. Reload so the view matches the server.
       if (err instanceof ApiError && err.status === 409) void load();
     } finally {
@@ -154,10 +157,24 @@ export function ItemDetailScreen() {
 
           {actionError && <div className="notice notice-error" role="alert">{actionError}</div>}
           {item.isMine && item.status === "LISTED" && (
-            <button type="button" className="primary" disabled={marking} onClick={() => void markReturned()}>
-              {marking ? "Saving..." : "Mark returned"}
+            <button type="button" className="primary" disabled={marking} onClick={() => setConfirmOpen(true)}>
+              Mark returned
             </button>
           )}
+
+          <ConfirmDialog
+            open={confirmOpen}
+            title="Mark as returned?"
+            confirmLabel="Mark returned"
+            busy={marking}
+            onConfirm={() => void markReturned()}
+            onCancel={() => setConfirmOpen(false)}
+          >
+            <p>
+              Confirm that <strong>{item.title}</strong> has been returned to its owner. This closes the
+              listing.
+            </p>
+          </ConfirmDialog>
         </div>
       </div>
     </section>

@@ -26,4 +26,152 @@
 .checks { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; }
 .checks label { font-weight: 400; display: inline-flex; align-items: center; gap: 0.35rem; }
 .form-actions { display: flex; gap: 0.75rem; align-items: center; }
-.photo-preview { max-width: 16rem; border-radius: var(--radius); margin-top: 0.5rem; }
+
+/* Photo upload (Post item). The native <input type=file> is visually hidden (.sr-only); the
+   dropzone button below is the real control — click to open the picker, or drag a file onto it. */
+.sr-only {
+  position: absolute;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  width: 100%;
+  min-height: 0;
+  padding: 1.75rem 1rem;
+  text-align: center;
+  border: 2px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    border-color 0.2s ease,
+    background 0.2s ease,
+    color 0.2s ease,
+    transform 0.2s var(--ease-spring);
+}
+.dropzone:hover,
+.dropzone:focus-visible { border-color: var(--accent); color: var(--text); outline: none; }
+.dropzone.dragging {
+  border-color: var(--accent);
+  background: var(--info-bg);
+  color: var(--text);
+  transform: scale(1.01);
+}
+.dz-icon { color: var(--accent); }
+.dz-title { font-weight: 600; color: var(--text); }
+.dz-sub { font-size: 0.8125rem; }
+@media (max-width: 480px) { .dz-dnd { display: none; } }
+
+.file-card {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.file-thumb {
+  flex: 0 0 auto;
+  width: 64px; height: 64px;
+  object-fit: cover;
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--border);
+}
+.file-info { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; flex: 1 1 auto; }
+.file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-size { font-size: 0.8125rem; color: var(--muted); }
+.file-actions { display: flex; gap: 0.75rem; flex: 0 0 auto; }
+.danger-link { color: var(--danger); }
+
+/* ---- Item-posted confirmation (ItemAddedScreen): a centered card, like the auth screens. ---- */
+.posted { max-width: 30rem; margin: clamp(1.5rem, 6vh, 4rem) auto; text-align: center; }
+.posted-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px; height: 64px;
+  margin-bottom: 0.75rem;
+  border-radius: 999px;
+  background: var(--info-bg);
+  color: var(--accent);
+}
+.posted-lead { font-size: 1.05rem; margin: 0.25rem 0 0.5rem; }
+.posted-meta { margin: 0 0 1.5rem; }
+.posted-actions { display: flex; flex-direction: column; align-items: center; gap: 0.75rem; }
+.posted-actions .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 18rem;
+  text-decoration: none;
+}
+
+/* ---- Paper-plane "Post item" button ----
+   Hover morphs the label into a paper plane; submitting flies the plane off and pans "Sent!"
+   across the bar. overflow:hidden keeps every bit of motion inside the button's own bounds. */
+.send-btn { position: relative; overflow: hidden; }
+.send-label { display: inline-flex; transition: opacity 0.22s ease, transform 0.22s ease; }
+.send-plane,
+.send-sent {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.send-plane {
+  opacity: 0;
+  transform: translateX(-18%) scale(0.75);
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+.send-sent { opacity: 0; font-weight: 700; letter-spacing: 0.02em; }
+
+/* Hover (idle): Post item -> a gently bobbing paper plane. */
+.send-btn:not(.sending):not(:disabled):hover .send-label { opacity: 0; transform: scale(0.55); }
+.send-btn:not(.sending):not(:disabled):hover .send-plane {
+  opacity: 1;
+  transform: translateX(0) scale(1);
+  animation: plane-bob 1.1s ease-in-out infinite;
+}
+
+/* Submitting: keep full opacity (override :disabled dimming), fly the plane out, pan "Sent!" in. */
+.send-btn.sending,
+.send-btn.sending:disabled { opacity: 1; cursor: progress; }
+.send-btn.sending .send-label { opacity: 0; }
+.send-btn.sending .send-plane { opacity: 1; animation: plane-fly 0.5s ease-in forwards; }
+.send-btn.sending .send-sent { animation: sent-pan 0.5s cubic-bezier(0.22, 0.61, 0.36, 1) 0.2s forwards; }
+
+@keyframes plane-bob {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  50% { transform: translate(0, -14%) rotate(-5deg); }
+}
+@keyframes plane-fly {
+  0% { opacity: 1; transform: translate(0, 0) rotate(0deg); }
+  28% { transform: translate(8%, -12%) rotate(-10deg); }
+  100% { opacity: 0; transform: translate(190%, -70%) rotate(-22deg); }
+}
+@keyframes sent-pan {
+  0% { opacity: 0; transform: translateX(-120%); }
+  30% { opacity: 1; }
+  100% { opacity: 1; transform: translateX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .send-label, .send-plane { transition-duration: 0.01s; }
+  .send-btn:not(.sending):not(:disabled):hover .send-plane { animation: none; }
+  .send-btn.sending .send-plane { animation: none; opacity: 0; }
+  .send-btn.sending .send-sent { animation: none; opacity: 1; transform: none; }
+}

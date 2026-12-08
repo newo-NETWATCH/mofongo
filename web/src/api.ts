@@ -3,6 +3,7 @@
 
 import { config } from "./config";
 import { getIdToken } from "./auth";
+import { mockApi } from "./mock";
 import type { Category, Color } from "./vocab";
 
 // ---------- Types (from api/openapi.yaml components) ----------
@@ -226,7 +227,7 @@ const seg = (id: string) => encodeURIComponent(id);
 
 // ---------- The 10 routes ----------
 
-export const api = {
+const realApi = {
   listItems: (params: ListItemsParams = {}) =>
     request<ItemList>("GET", "/items", { query: { ...params } }),
   createItem: (body: CreateItemBody) => request<CreatedItem>("POST", "/items", { body }),
@@ -246,6 +247,9 @@ export const api = {
   subscribeMyAlerts: () => request<AlertStatus>("POST", "/me/alerts"),
 };
 
+/** In dev with VITE_MOCK=1, the screens get canned data instead of the API (see mock.ts). */
+export const api = config.mock ? mockApi : realApi;
+
 // ---------- Photo upload (S3 presigned POST, not an API call) ----------
 
 /**
@@ -254,6 +258,7 @@ export const api = {
  * The file must already be a JPEG of 1 byte to 10 MB. S3 answers 204 on success.
  */
 export async function uploadPhoto(upload: UploadForm, file: Blob): Promise<void> {
+  if (config.mock) return; // dev mock mode: pretend the upload succeeded
   const form = new FormData();
   for (const [name, value] of Object.entries(upload.fields)) {
     form.append(name, value);

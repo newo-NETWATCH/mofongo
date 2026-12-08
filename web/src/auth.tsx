@@ -89,11 +89,12 @@ interface AuthValue {
 const AuthContext = createContext<AuthValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [status, setStatus] = useState<Status>("loading");
-  const [email, setEmail] = useState<string | undefined>();
+  const [status, setStatus] = useState<Status>(config.mock ? "authed" : "loading");
+  const [email, setEmail] = useState<string | undefined>(config.mock ? "you@mofongo.dev" : undefined);
 
   // Restore an existing session on load.
   useEffect(() => {
+    if (config.mock) return; // dev mock mode is always "authed"; skip Cognito
     const user = pool.getCurrentUser();
     if (!user) {
       setStatus("anon");
