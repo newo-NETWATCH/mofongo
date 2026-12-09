@@ -17,4 +17,8 @@ module "api_lambda" {
   cognito_app_client_id = module.cognito.app_client_id
 
   cors_origin = local.site_origin
+
+  # Late email-confirmation alert recovery (data-model 6.6): the API enqueues; the matcher sends.
+  flush_queue_arn = module.matcher.flush_queue_arn
+  flush_queue_url = module.matcher.flush_queue_url
 }

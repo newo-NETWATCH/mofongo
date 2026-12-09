@@ -57,6 +57,17 @@ variable "alerts_topic_arn" {
   type        = string
 }
 
+variable "flush_queue_arn" {
+  description = "ARN of the matcher's alert-flush queue (from the matcher module). The role may SendMessage to it so a late email confirmation can replay missed alerts (data-model 6.6). Publishing still belongs to the matcher."
+  type        = string
+}
+
+variable "flush_queue_url" {
+  description = "URL of the matcher's alert-flush queue (FLUSH_QUEUE_URL). Empty disables flush recovery in the handler."
+  type        = string
+  default     = ""
+}
+
 variable "cognito_user_pool_id" {
   description = "Cognito user pool ID. The handler checks the token's iss against it."
   type        = string

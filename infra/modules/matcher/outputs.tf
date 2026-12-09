@@ -33,11 +33,27 @@ output "failed_queue_arn" {
   value       = aws_sqs_queue.failed.arn
 }
 
+output "flush_queue_url" {
+  description = "URL of the alert-flush queue (data-model 6.6). The API sends FLUSH_QUEUE_URL here; the matcher consumes it."
+  value       = aws_sqs_queue.flush.id
+}
+
+output "flush_queue_arn" {
+  description = "ARN of the alert-flush queue. The API role is granted sqs:SendMessage on it."
+  value       = aws_sqs_queue.flush.arn
+}
+
+output "flush_dlq_arn" {
+  description = "ARN of the alert-flush dead-letter queue. Alarm on ApproximateNumberOfMessagesVisible above 0."
+  value       = aws_sqs_queue.flush_dlq.arn
+}
+
 output "event_source_mapping_ids" {
-  description = "UUIDs of the two event source mappings, by stream."
+  description = "UUIDs of the event source mappings, by source."
   value = {
     items   = aws_lambda_event_source_mapping.items.uuid
     reports = aws_lambda_event_source_mapping.reports.uuid
+    flush   = aws_lambda_event_source_mapping.flush.uuid
   }
 }
 

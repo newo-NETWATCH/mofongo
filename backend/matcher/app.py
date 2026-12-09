@@ -15,6 +15,7 @@ it can never help and would block its shard.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -22,7 +23,9 @@ import re
 from boto3.dynamodb.types import TypeDeserializer
 
 from matching import process_new_report, process_tagged_item
+from notify import resend
 from settings import get_settings
+from timeutil import UUID_RE
 from vocab import ITEM_STATUS_LISTED, REPORT_STATUS_OPEN, TAG_PENDING, TAG_TAGGED
 
 log = logging.getLogger("matcher")
@@ -41,8 +44,38 @@ def _table_name(record: dict) -> str | None:
     return match.group(1) if match else None
 
 
+def _is_uuid(value) -> bool:
+    return isinstance(value, str) and bool(UUID_RE.match(value))
+
+
+def _record_id(record: dict) -> str | None:
+    """How to report a failed record: an SQS messageId, otherwise the stream SequenceNumber."""
+    if record.get("eventSource") == "aws:sqs":
+        return record.get("messageId")
+    return (record.get("dynamodb") or {}).get("SequenceNumber")
+
+
+def _handle_flush(record: dict) -> str:
+    """Flush-queue message (data-model 6.6): re-publish one report's alert after a late email
+    confirmation. The pair is already recorded, so this only re-sends. A malformed body is skipped,
+    not failed, because a retry cannot fix it."""
+    try:
+        message = json.loads(record.get("body") or "{}")
+    except (TypeError, ValueError):
+        log.warning("flush message skipped: body is not JSON")
+        return "ignored-flush"
+    owner_id, report_id = message.get("ownerId"), message.get("reportId")
+    if not (_is_uuid(owner_id) and _is_uuid(report_id)):
+        log.warning("flush message skipped: missing or malformed ids")
+        return "ignored-flush"
+    resend(report_id=report_id, owner_id=owner_id)
+    return "flush-sent"
+
+
 def _handle_record(record: dict) -> str:
-    """Process one stream record. Returns a short label for the log. Raises when it must be retried."""
+    """Process one record. Returns a short label for the log. Raises when it must be retried."""
+    if record.get("eventSource") == "aws:sqs":
+        return _handle_flush(record)
     settings = get_settings()
     table = _table_name(record)
     event_name = record.get("eventName")
@@ -77,15 +110,15 @@ def handler(event, context=None):
     logging.getLogger().setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
     failures: list[dict] = []
     for record in event.get("Records", []):
-        sequence = (record.get("dynamodb") or {}).get("SequenceNumber")
+        identifier = _record_id(record)
         try:
             label = _handle_record(record)
-            log.info("record %s seq=%s", label, sequence)
+            log.info("record %s id=%s", label, identifier)
         except Exception as exc:  # noqa: BLE001 - any error means: report this record as failed
             # The error type is logged, never the record: it holds the owner's report text.
-            log.error("record failed seq=%s error=%s", sequence, type(exc).__name__)
-            if sequence:
-                failures.append({"itemIdentifier": sequence})
+            log.error("record failed id=%s error=%s", identifier, type(exc).__name__)
+            if identifier:
+                failures.append({"itemIdentifier": identifier})
                 break  # Lambda retries from here; later records come back with it
-            raise  # no sequence number to report: fail the whole batch
+            raise  # nothing to report this record by: fail the whole batch
     return {"batchItemFailures": failures}

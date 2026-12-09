@@ -38,6 +38,7 @@ class Settings:
     presign_ttl_seconds: int
     photo_max_bytes: int
     cors_origin: str
+    flush_queue_url: str
 
 
 def _required(name: str) -> str:
@@ -67,4 +68,7 @@ def get_settings() -> Settings:
         presign_ttl_seconds=int(os.environ.get("PRESIGN_TTL_SECONDS", "900")),
         photo_max_bytes=int(os.environ.get("PHOTO_MAX_BYTES", "10485760")),
         cors_origin=_required("CORS_ORIGIN"),
+        # Optional: the matcher's alert-flush queue (data-model 6.6). Empty disables flush recovery
+        # (the in-app match still shows); a missing var must never take down the whole API.
+        flush_queue_url=os.environ.get("FLUSH_QUEUE_URL", ""),
     )
