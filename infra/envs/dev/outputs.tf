@@ -8,6 +8,16 @@ output "web_url" {
   value       = module.web_hosting.url
 }
 
+output "web_bucket_name" {
+  description = "Private site bucket. The web build is synced here (see scripts/deploy.ps1)."
+  value       = module.web_hosting.bucket_name
+}
+
+output "web_distribution_id" {
+  description = "CloudFront distribution id, for cache invalidations (see scripts/deploy.ps1)."
+  value       = module.web_hosting.distribution_id
+}
+
 output "cognito_user_pool_id" {
   description = "Cognito user pool ID."
   value       = module.cognito.user_pool_id
