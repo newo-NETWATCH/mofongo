@@ -351,6 +351,19 @@ def test_flush_message_malformed_json_is_skipped_not_failed(aws):
     assert run(record) == {"batchItemFailures": []}
 
 
+@pytest.mark.parametrize("body", ["null", "[]", "5", '"x"'])
+def test_flush_message_non_object_body_is_skipped_not_failed(aws, body):
+    # Valid JSON that is not an object parses fine but has no .get, so _handle_flush must skip it
+    # (return, not raise) or it would be retried 5x to the DLQ. The API only ever sends an object.
+    record = {
+        "eventSource": "aws:sqs",
+        "messageId": "x",
+        "body": body,
+        "eventSourceARN": "arn:aws:sqs:us-east-2:123456789012:mofongo-test-matcher-flush",
+    }
+    assert run(record) == {"batchItemFailures": []}
+
+
 def test_flush_resend_sns_failure_reports_the_message_id(aws, monkeypatch):
     _refuse(monkeypatch, ClientError({"Error": {"Code": "InternalError", "Message": "x"}}, "Publish"))
     result = run(flush_record(new_id(), new_id(), message_id="mm"))

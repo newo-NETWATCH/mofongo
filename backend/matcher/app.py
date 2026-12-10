@@ -64,6 +64,11 @@ def _handle_flush(record: dict) -> str:
     except (TypeError, ValueError):
         log.warning("flush message skipped: body is not JSON")
         return "ignored-flush"
+    if not isinstance(message, dict):
+        # Valid JSON that is not an object (null, a list, a number): no .get, so skip rather than
+        # raise, or the message would be retried to the DLQ. The API only ever sends an object.
+        log.warning("flush message skipped: body is not a JSON object")
+        return "ignored-flush"
     owner_id, report_id = message.get("ownerId"), message.get("reportId")
     if not (_is_uuid(owner_id) and _is_uuid(report_id)):
         log.warning("flush message skipped: missing or malformed ids")
