@@ -340,3 +340,43 @@ def test_no_flush_when_queue_not_configured(aws, monkeypatch):
     status, body, _ = call(make_event(*GET, claims=claims))
     assert status == 200 and body == {"state": "CONFIRMED"}
     assert "flushedAt" not in (_users(aws).get_item(Key={"userId": sub}, ConsistentRead=True)["Item"])
+
+
+def test_flush_claim_is_atomic_so_concurrent_polls_do_not_double_enqueue(aws, monkeypatch):
+    # Two confirmed polls that both pass the read guard (a real race: the confirmation link opens a
+    # new tab while the app is still mounted) each call the flush. The conditional claim lets only
+    # one win, so the report is enqueued once and the user never gets duplicate first-match emails.
+    import types
+
+    import alerts
+
+    sqs, url = _wire_flush_queue(aws, monkeypatch)
+    sub, claims, _ = _subscribe_via_api(aws)
+    _seed_open_report(aws, sub, with_match=True)
+    caller = types.SimpleNamespace(sub=sub)
+
+    alerts._flush_pending_alerts(caller)  # wins the claim, enqueues once
+    alerts._flush_pending_alerts(caller)  # claim fails -> returns without enqueuing
+
+    messages = sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10).get("Messages", [])
+    assert len(messages) == 1
+
+
+def test_flush_releases_marker_when_enqueue_fails(aws, monkeypatch):
+    # If the enqueue fails after the flushedAt claim, the claim is released so the next poll retries
+    # (the stamp-before-sends ordering must not turn a transient failure into lost recovery).
+    import alerts
+
+    _wire_flush_queue(aws, monkeypatch)
+    sub, claims, _ = _subscribe_via_api(aws)
+    _seed_open_report(aws, sub, with_match=True)
+
+    def _sqs_down():
+        raise RuntimeError("sqs unavailable")
+
+    monkeypatch.setattr(alerts, "sns_client", lambda: _SnsProxy(aws.sns))  # CONFIRMED
+    monkeypatch.setattr(alerts, "sqs_client", _sqs_down)
+
+    status, body, _ = call(make_event(*GET, claims=claims))
+    assert status == 200 and body == {"state": "CONFIRMED"}
+    assert "flushedAt" not in (_users(aws).get_item(Key={"userId": sub}, ConsistentRead=True)["Item"])

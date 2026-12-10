@@ -112,26 +112,41 @@ def subscribe_my_alerts(event: dict, caller: Caller) -> Response:
 def _flush_pending_alerts(caller: Caller) -> None:
     """Re-send alerts for matches the user missed while unconfirmed (data-model 6.6).
 
-    The matcher is the only publisher, so this enqueues one flush message per open report that
-    has matches and lets the matcher re-publish. Best-effort: on any error it logs and returns
-    without marking the user flushed, so the next poll retries (a repeat only re-sends an email).
+    The matcher is the only publisher, so this enqueues one flush message per open report that has
+    matches and lets the matcher re-publish. "Runs once" is made atomic: the flushedAt marker is
+    claimed with a conditional write BEFORE enqueuing, so of two concurrent confirmed polls only one
+    wins the claim and enqueues, and the user never gets duplicate first-match emails. If the enqueue
+    then fails, the claim is released so the next poll retries (a repeat only re-sends an email).
+    Best-effort throughout: the GET must still return the state.
     """
     settings = get_settings()
     if not settings.flush_queue_url:
         return  # flush delivery not wired in this environment
+    users = users_table()
+    try:
+        users.update_item(
+            Key={"userId": caller.sub},
+            UpdateExpression="SET flushedAt = :now",
+            ConditionExpression="attribute_not_exists(flushedAt)",
+            ExpressionAttributeValues={":now": iso_now()},
+        )
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            return  # another concurrent poll already claimed the one-time flush
+        logger.exception("alert flush could not claim the run-once marker")
+        return
     try:
         for report_id in _open_reports_with_matches(caller.sub):
             sqs_client().send_message(
                 QueueUrl=settings.flush_queue_url,
                 MessageBody=json.dumps({"ownerId": caller.sub, "reportId": report_id}),
             )
-        users_table().update_item(
-            Key={"userId": caller.sub},
-            UpdateExpression="SET flushedAt = :now",
-            ExpressionAttributeValues={":now": iso_now()},
-        )
     except Exception:  # noqa: BLE001 - the GET must still return the state
-        logger.exception("alert flush after confirmation failed; will retry on the next poll")
+        logger.exception("alert flush after confirmation failed; releasing the marker to retry")
+        try:
+            users.update_item(Key={"userId": caller.sub}, UpdateExpression="REMOVE flushedAt")
+        except Exception:  # noqa: BLE001 - leave the marker; at worst recovery does not retry
+            logger.exception("could not release the flush marker after a failed flush")
 
 
 def _open_reports_with_matches(owner_id: str) -> list[str]:
