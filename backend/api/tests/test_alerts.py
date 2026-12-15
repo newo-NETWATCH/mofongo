@@ -380,3 +380,21 @@ def test_flush_releases_marker_when_enqueue_fails(aws, monkeypatch):
     status, body, _ = call(make_event(*GET, claims=claims))
     assert status == 200 and body == {"state": "CONFIRMED"}
     assert "flushedAt" not in (_users(aws).get_item(Key={"userId": sub}, ConsistentRead=True)["Item"])
+
+
+def test_no_flush_for_subscription_without_recorded_pending(aws, monkeypatch):
+    # A subscription already confirmed before late-confirmation recovery shipped has no pendingSeenAt,
+    # so the first confirmed poll must NOT flush -- its matches were delivered normally, and re-sending
+    # them would be a spurious blast across every such user at deploy.
+    import alerts
+
+    sqs, url = _wire_flush_queue(aws, monkeypatch)
+    sub, claims, _ = _subscribe_via_api(aws)
+    _seed_open_report(aws, sub, with_match=True)
+    _users(aws).update_item(Key={"userId": sub}, UpdateExpression="REMOVE pendingSeenAt")
+
+    monkeypatch.setattr(alerts, "sns_client", lambda: _SnsProxy(aws.sns))  # CONFIRMED
+    status, body, _ = call(make_event(*GET, claims=claims))
+    assert status == 200 and body == {"state": "CONFIRMED"}
+    assert sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10).get("Messages", []) == []
+    assert "flushedAt" not in (_users(aws).get_item(Key={"userId": sub}, ConsistentRead=True)["Item"])

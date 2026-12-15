@@ -59,9 +59,20 @@ def _subscribe(caller: Caller, email: str) -> str:
 
 
 def _save(caller: Caller, arn: str) -> None:
-    """AP20: overwrites on purpose, a new subscription replaces the old ARN."""
+    """AP20: overwrites on purpose, a new subscription replaces the old ARN.
+
+    pendingSeenAt records that this subscription started pending (every new email subscription
+    does). It gates late-confirmation recovery (6.6): recovery runs only for a subscription whose
+    pending phase we recorded, so a row written before that feature shipped never re-alerts.
+    """
+    now = iso_now()
     users_table().put_item(
-        Item={"userId": caller.sub, "subscriptionArn": arn, "subscribedAt": iso_now()}
+        Item={
+            "userId": caller.sub,
+            "subscriptionArn": arn,
+            "subscribedAt": now,
+            "pendingSeenAt": now,
+        }
     )
 
 
@@ -89,8 +100,10 @@ def get_my_alerts(event: dict, caller: Caller) -> Response:
     # Late-confirmation recovery (data-model 6.6): a match found while the subscription was still
     # unconfirmed was published to a pending endpoint, so SNS dropped it and never replays it. On
     # the first poll that sees the subscription confirmed, re-send one alert for each open report
-    # that already has matches, then mark the user flushed so it happens only once.
-    if state == "CONFIRMED" and row is not None and not row.get("flushedAt"):
+    # that already has matches, then mark the user flushed so it happens only once. Gate on
+    # pendingSeenAt so recovery runs only for a subscription whose pending phase we recorded: one
+    # already confirmed before this feature shipped has none, so it never fires a spurious re-alert.
+    if state == "CONFIRMED" and row is not None and row.get("pendingSeenAt") and not row.get("flushedAt"):
         _flush_pending_alerts(caller)
     return 200, {"state": state}
 
