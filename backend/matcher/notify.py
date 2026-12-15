@@ -90,6 +90,23 @@ def record_and_notify(*, report_id: str, item_id: str, owner_id: str, result: Sc
     return RECORDED_AND_SENT
 
 
+def resend(*, report_id: str, owner_id: str) -> None:
+    """Re-publish the alert for a match that was recorded earlier (data-model 6.6).
+
+    Used by the flush path when a user confirms their email AFTER the match was found: the first
+    publish went to a still-unconfirmed subscription and SNS never delivered it (and never replays
+    it). There is no Matches write here — the row already exists. Raises on any SNS error so the
+    SQS message is retried and, after a few attempts, dead-lettered.
+    """
+    settings = get_settings()
+    sns_client().publish(
+        TopicArn=settings.alerts_topic_arn,
+        Subject=SUBJECT,
+        Message=f"Open {settings.site_url}/reports/{report_id} to see it.",
+        MessageAttributes={"ownerId": {"DataType": "String", "StringValue": owner_id}},
+    )
+
+
 def _undo(matches, key: dict, report_id: str, item_id: str) -> None:
     try:
         matches.delete_item(Key=key, ConditionExpression="attribute_not_exists(notifiedAt)")

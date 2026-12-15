@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { RequireAuth, useAuth } from "./auth";
+import { api } from "./api";
 import { LandingScreen } from "./screens/LandingScreen";
 import { SignInScreen, CreateAccountScreen, ConfirmScreen } from "./screens/AuthScreens";
 // The screens below are written by other agents. See src/screens/README.md for the exact names.
@@ -156,10 +157,37 @@ function NotFound() {
   );
 }
 
+/**
+ * First-run email alerts. Once signed in, make sure an email subscription exists so AWS's
+ * confirmation email goes out BEFORE any match can fire — otherwise the first match's alert is
+ * published to a still-unconfirmed subscription and SNS silently drops it. Acts only when none
+ * exists yet (state NONE); an intentional unsubscribe (GONE) is left alone. Renders nothing.
+ */
+function AlertsBootstrap() {
+  const { status } = useAuth();
+  useEffect(() => {
+    if (status !== "authed") return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { state } = await api.getMyAlerts();
+        if (!cancelled && state === "NONE") await api.subscribeMyAlerts();
+      } catch {
+        // No verified email (403) or a transient error: the Alerts screen still lets them subscribe.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [status]);
+  return null;
+}
+
 export function App() {
   return (
     <>
       <NavBar />
+      <AlertsBootstrap />
       <main className="page">
         <Routes>
           <Route path="/" element={<Home />} />

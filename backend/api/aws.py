@@ -45,6 +45,11 @@ def sns_client():
     return boto3.client("sns", region_name=get_settings().region, config=_BASE)
 
 
+@lru_cache(maxsize=1)
+def sqs_client():
+    return boto3.client("sqs", region_name=get_settings().region, config=_BASE)
+
+
 def items_table():
     return dynamodb_resource().Table(get_settings().items_table)
 

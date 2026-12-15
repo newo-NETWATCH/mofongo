@@ -101,6 +101,40 @@ resource "aws_sqs_queue" "failed" {
   message_retention_seconds = 1209600 # 14 days, the SQS maximum
 }
 
+# ---------------------------------------------------------------- flush queue
+
+# data-model 6.6: late email-confirmation recovery. When a user confirms their email AFTER a match
+# was already found, the API (the only sender) enqueues one message per open report with matches
+# here, and this function re-publishes that alert. The matcher stays the only SNS publisher. A
+# message that keeps failing lands in the dead-letter queue after a few tries.
+resource "aws_sqs_queue" "flush_dlq" {
+  name                      = "${local.function_name}-flush-dlq"
+  sqs_managed_sse_enabled   = true
+  message_retention_seconds = 1209600 # 14 days, the SQS maximum
+}
+
+resource "aws_sqs_queue" "flush" {
+  name                       = "${local.function_name}-flush"
+  sqs_managed_sse_enabled    = true
+  message_retention_seconds  = 345600                  # 4 days
+  visibility_timeout_seconds = var.timeout_seconds * 6 # Lambda requires >= the function timeout
+
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.flush_dlq.arn
+    maxReceiveCount     = 5
+  })
+}
+
+# Only the flush queue may dead-letter into the DLQ.
+resource "aws_sqs_queue_redrive_allow_policy" "flush_dlq" {
+  queue_url = aws_sqs_queue.flush_dlq.id
+
+  redrive_allow_policy = jsonencode({
+    redrivePermission = "byQueue"
+    sourceQueueArns   = [aws_sqs_queue.flush.arn]
+  })
+}
+
 # ---------------------------------------------------------------- role
 
 data "aws_iam_policy_document" "assume" {
@@ -190,6 +224,14 @@ data "aws_iam_policy_document" "matcher" {
     sid       = "NoteFailedRecords"
     actions   = ["sqs:SendMessage"]
     resources = [aws_sqs_queue.failed.arn]
+  }
+
+  # data-model 6.6: poll the flush queue for late-confirmation alert recovery. The API sends to
+  # it; this role only receives and deletes.
+  statement {
+    sid       = "ConsumeFlushQueue"
+    actions   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+    resources = [aws_sqs_queue.flush.arn]
   }
 }
 
@@ -301,6 +343,19 @@ resource "aws_lambda_event_source_mapping" "reports" {
       destination_arn = aws_sqs_queue.failed.arn
     }
   }
+
+  depends_on = [aws_iam_role_policy.matcher]
+}
+
+# Flush queue: re-publishes alerts for matches found before the owner confirmed their email
+# (data-model 6.6). batch_size 1 so each message is one report and a failure retries only it; the
+# DLQ catches a message that keeps failing. No filter or stream settings (this source is SQS).
+resource "aws_lambda_event_source_mapping" "flush" {
+  function_name    = aws_lambda_function.matcher.arn
+  event_source_arn = aws_sqs_queue.flush.arn
+
+  batch_size              = 1
+  function_response_types = ["ReportBatchItemFailures"]
 
   depends_on = [aws_iam_role_policy.matcher]
 }

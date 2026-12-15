@@ -113,7 +113,7 @@ def _clear_caches() -> None:
     import validation
 
     config.get_settings.cache_clear()
-    for name in ("dynamodb_resource", "s3_client", "sns_client"):
+    for name in ("dynamodb_resource", "s3_client", "sns_client", "sqs_client"):
         getattr(aws_module, name).cache_clear()
     validation._validator.cache_clear()
 

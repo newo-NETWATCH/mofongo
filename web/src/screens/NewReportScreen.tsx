@@ -85,8 +85,6 @@ export function NewReportScreen() {
         </p>
         <p>
           <Link to={`/reports/${encodeURIComponent(created.report.reportId)}`}>Open this report</Link>
-          {" | "}
-          <Link to="/reports">See all my reports</Link>
           {created.alerts !== "no-verified-email" && (
             <>
               {" | "}

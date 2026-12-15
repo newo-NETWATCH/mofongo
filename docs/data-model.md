@@ -407,6 +407,8 @@ Why this key: all matches of one report sit in one partition, so "a report's mat
 | `userId` | S | yes | API | Table key. Cognito `sub`. |
 | `subscriptionArn` | S | yes | API | From `Subscribe` with `ReturnSubscriptionArn=true`, so it is a real ARN even before the owner confirms. |
 | `subscribedAt` | S | yes | API | When the subscription was made. |
+| `pendingSeenAt` | S | yes | API | Set with the subscription (every new email subscription starts pending). Gates late-confirmation recovery (6.6): a row without it — one already confirmed before that feature shipped — never re-alerts. |
+| `flushedAt` | S | no | API | Set the first time a confirmed poll runs late-confirmation recovery (6.6), so it runs once. Absent until then. |
 
 No email address is stored. The API reads `email` and `email_verified` from the ID token each time it subscribes.
 
@@ -418,7 +420,8 @@ No email address is stored. The API reads `email` and `email_verified` from the 
 {
   "userId": "5d2c9a10-8f3e-4b77-a1c2-0e9b7d6f4a33",
   "subscriptionArn": "arn:aws:sns:us-east-2:123456789012:mofongo-dev-alerts:1328f057-de93-4c15-512e-8bb22EXAMPLE",
-  "subscribedAt": "2026-10-20T18:02:41.900Z"
+  "subscribedAt": "2026-10-20T18:02:41.900Z",
+  "pendingSeenAt": "2026-10-20T18:02:41.900Z"
 }
 ```
 
@@ -453,7 +456,7 @@ Rules this table follows:
 | AP17 | Open reports in a category | Matching Lambda (new tagged item) | Reports, OpenByCategory | `Query` `openCategory = :category`, newest first; follow `LastEvaluatedKey` | Stops after 500 candidates and logs a warning. |
 | AP18 | Listed items in a category | Matching Lambda (new report) | Items, ListedByCategory | `Query` `listedCategory = :category`, newest first; follow `LastEvaluatedKey` | Same index as AP2. Stops after 500. Items with `tagStatus` other than `TAGGED` are handled as in section 6.5. |
 | AP19 | A user's subscription | `POST /reports`; `GET /me/alerts` | Users, table key | `GetItem` `{userId: :sub}`, `ConsistentRead=true` | No row means state `NONE`. |
-| AP20 | Save a user's subscription | `POST /reports` (first time); `POST /me/alerts` | Users | `PutItem` `{userId, subscriptionArn, subscribedAt}`, no condition | Overwrites on purpose: a new subscription replaces the old ARN. |
+| AP20 | Save a user's subscription | `POST /reports` (first time); `POST /me/alerts` | Users | `PutItem` `{userId, subscriptionArn, subscribedAt, pendingSeenAt}`, no condition | Overwrites on purpose: a new subscription replaces the old ARN, re-stamps `pendingSeenAt` and drops any `flushedAt`, so recovery (6.6) runs for the new pending window. |
 
 ## 6. Streams and matching
 
@@ -618,6 +621,8 @@ Then the API saves `userId`, `arn` and the time with AP20.
 - Otherwise: HTTP 200 with the state, usually `UNCONFIRMED`.
 
 **Publishing** happens in the matching Lambda (section 6.7). Every message carries the owner's ID as a message attribute. SNS delivers it only to subscriptions whose filter policy lists that value. An owner who has not confirmed gets nothing, but the match is still saved and shows on the report detail screen.
+
+**Late-confirmation recovery.** Because an unconfirmed owner gets nothing, a match found while the subscription is still `UNCONFIRMED` is lost to email. The first `GET /me/alerts` that sees the subscription `CONFIRMED` recovers it: for each open report that already has a match it enqueues a flush message that the matcher re-publishes (the matcher stays the only publisher), then stamps `flushedAt` so it runs once. The trigger is gated on `pendingSeenAt`, so recovery runs only for a subscription whose pending phase the API recorded; a subscription already confirmed before this feature shipped has none and never re-alerts. Known limit: the API cannot read the real SNS confirmation time, so a match created in the gap between the owner confirming and their first confirmed poll can be re-sent once. The feature accepts a possible duplicate email over the risk of missing a first match.
 
 ### 6.7 Record and notify, never twice
 

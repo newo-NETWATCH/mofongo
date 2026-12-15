@@ -29,6 +29,16 @@ def report_event(report, seq="1"):
     return stream_record(REPORTS, "INSERT", new=report, seq=seq)
 
 
+def flush_record(owner_id, report_id, message_id="m1"):
+    """An SQS flush message (data-model 6.6), shaped like a Lambda SQS event record."""
+    return {
+        "eventSource": "aws:sqs",
+        "messageId": message_id,
+        "body": json.dumps({"ownerId": owner_id, "reportId": report_id}),
+        "eventSourceARN": "arn:aws:sqs:us-east-2:123456789012:mofongo-test-matcher-flush",
+    }
+
+
 def seed_item(aws, **kw):
     item = make_item(**kw)
     aws.items.put_item(Item=item)
@@ -298,6 +308,66 @@ def test_notified_at_failure_is_only_logged(aws, monkeypatch, caplog):
     with caplog.at_level("ERROR", logger="matcher"):
         assert run(tagged_event(seed_item(aws))) == {"batchItemFailures": []}
     assert "notifiedAt not saved" in caplog.text
+
+
+# ---- flush queue (late email confirmation, data-model 6.6) ----------------------------------
+
+def test_flush_message_resends_one_alert(aws):
+    owner = new_id()
+    queue = aws.subscribe_owner(owner)
+    report_id = new_id()
+    assert run(flush_record(owner, report_id)) == {"batchItemFailures": []}
+    got = aws.messages(queue)
+    assert len(got) == 1
+    assert f"{TEST_ENV['SITE_URL'].rstrip('/')}/reports/{report_id}" in got[0]["Body"]
+
+
+def test_flush_only_reaches_the_named_owner(aws):
+    owner, other = new_id(), new_id()
+    queue, other_queue = aws.subscribe_owner(owner), aws.subscribe_owner(other)
+    run(flush_record(owner, new_id()))
+    assert len(aws.messages(queue)) == 1
+    assert aws.messages(other_queue) == []
+
+
+def test_flush_message_does_not_write_matches(aws):
+    owner = new_id()
+    aws.subscribe_owner(owner)
+    run(flush_record(owner, new_id()))
+    assert match_rows(aws) == []  # the pair was recorded earlier; flush only re-sends
+
+
+def test_flush_message_with_bad_ids_is_skipped_not_failed(aws):
+    assert run(flush_record("not-a-uuid", "nope", message_id="bad")) == {"batchItemFailures": []}
+
+
+def test_flush_message_malformed_json_is_skipped_not_failed(aws):
+    record = {
+        "eventSource": "aws:sqs",
+        "messageId": "x",
+        "body": "{not json",
+        "eventSourceARN": "arn:aws:sqs:us-east-2:123456789012:mofongo-test-matcher-flush",
+    }
+    assert run(record) == {"batchItemFailures": []}
+
+
+@pytest.mark.parametrize("body", ["null", "[]", "5", '"x"'])
+def test_flush_message_non_object_body_is_skipped_not_failed(aws, body):
+    # Valid JSON that is not an object parses fine but has no .get, so _handle_flush must skip it
+    # (return, not raise) or it would be retried 5x to the DLQ. The API only ever sends an object.
+    record = {
+        "eventSource": "aws:sqs",
+        "messageId": "x",
+        "body": body,
+        "eventSourceARN": "arn:aws:sqs:us-east-2:123456789012:mofongo-test-matcher-flush",
+    }
+    assert run(record) == {"batchItemFailures": []}
+
+
+def test_flush_resend_sns_failure_reports_the_message_id(aws, monkeypatch):
+    _refuse(monkeypatch, ClientError({"Error": {"Code": "InternalError", "Message": "x"}}, "Publish"))
+    result = run(flush_record(new_id(), new_id(), message_id="mm"))
+    assert result == {"batchItemFailures": [{"itemIdentifier": "mm"}]}
 
 
 # ---- robustness and logging -----------------------------------------------------------------

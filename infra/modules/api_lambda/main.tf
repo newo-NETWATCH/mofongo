@@ -127,10 +127,10 @@ data "aws_iam_policy_document" "api" {
     resources = [var.table_arns.matches]
   }
 
-  # AP19, AP20.
+  # AP19, AP20, plus UpdateItem to stamp flushedAt on the first confirmed poll (data-model 6.6).
   statement {
     sid       = "UsersTable"
-    actions   = ["dynamodb:GetItem", "dynamodb:PutItem"]
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
     resources = [var.table_arns.users]
   }
 
@@ -154,6 +154,14 @@ data "aws_iam_policy_document" "api" {
     sid       = "ReadAlertSubscriptionState"
     actions   = ["sns:GetSubscriptionAttributes"]
     resources = [var.alerts_topic_arn, "${var.alerts_topic_arn}:*"]
+  }
+
+  # data-model 6.6: on the first confirmed poll, enqueue a flush so the matcher re-publishes
+  # alerts for matches found while the subscription was still pending. The API still cannot publish.
+  statement {
+    sid       = "SendAlertFlush"
+    actions   = ["sqs:SendMessage"]
+    resources = [var.flush_queue_arn]
   }
 
   # Presigned photo upload (POST) and view (GET). A presigned URL is only as strong as the role
@@ -205,6 +213,7 @@ resource "aws_lambda_function" "api" {
       IDX_BY_OWNER           = var.index_names.reports.by_owner
       PHOTOS_BUCKET          = var.photos_bucket_name
       ALERTS_TOPIC_ARN       = var.alerts_topic_arn
+      FLUSH_QUEUE_URL        = var.flush_queue_url
       USER_POOL_ID           = var.cognito_user_pool_id
       APP_CLIENT_ID          = var.cognito_app_client_id
       CORS_ORIGIN            = var.cors_origin

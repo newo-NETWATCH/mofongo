@@ -258,3 +258,143 @@ def test_subscribe_never_publishes_to_the_topic(aws, monkeypatch):
     monkeypatch.setattr(alerts, "sns_client", lambda: NoPublish(real))
     status, _, _ = call(make_event(*POST, claims=make_claims()))
     assert status == 200
+
+
+# ---------------------------------------------------------------- flush on confirmation (6.6)
+
+
+def _wire_flush_queue(aws, monkeypatch):
+    """Create the flush queue under moto and point the handler's FLUSH_QUEUE_URL at it."""
+    import aws as aws_module
+    import boto3
+    import config
+
+    sqs = boto3.client("sqs", region_name="us-east-2")
+    url = sqs.create_queue(QueueName="mofongo-test-matcher-flush")["QueueUrl"]
+    monkeypatch.setenv("FLUSH_QUEUE_URL", url)
+    config.get_settings.cache_clear()
+    aws_module.sqs_client.cache_clear()
+    return sqs, url
+
+
+def _seed_open_report(aws, sub, with_match):
+    report_id = str(uuid.uuid4())
+    aws.reports.put_item(Item={
+        "ownerId": sub, "reportId": report_id, "category": "keys", "colors": ["black"],
+        "description": "x", "status": "OPEN", "openCategory": "keys",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+    })
+    if with_match:
+        aws.matches.put_item(Item={
+            "reportId": report_id, "itemId": str(uuid.uuid4()), "score": 90,
+            "scoreParts": {}, "why": ["x"], "createdAt": "2026-01-01T00:00:00.100Z",
+        })
+    return report_id
+
+
+def test_flush_enqueues_missed_alerts_on_first_confirmation(aws, monkeypatch):
+    import alerts
+
+    sqs, url = _wire_flush_queue(aws, monkeypatch)
+    sub, claims, _ = _subscribe_via_api(aws)
+    report_id = _seed_open_report(aws, sub, with_match=True)
+
+    monkeypatch.setattr(alerts, "sns_client", lambda: _SnsProxy(aws.sns))  # CONFIRMED
+    status, body, _ = call(make_event(*GET, claims=claims))
+    assert status == 200 and body == {"state": "CONFIRMED"}
+
+    messages = sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10).get("Messages", [])
+    assert len(messages) == 1
+    assert json.loads(messages[0]["Body"]) == {"ownerId": sub, "reportId": report_id}
+    sqs.delete_message(QueueUrl=url, ReceiptHandle=messages[0]["ReceiptHandle"])
+
+    assert _users(aws).get_item(Key={"userId": sub}, ConsistentRead=True)["Item"]["flushedAt"].endswith("Z")
+
+    # Second confirmed poll: the flushedAt guard means nothing new is enqueued.
+    call(make_event(*GET, claims=claims))
+    assert sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10).get("Messages", []) == []
+
+
+def test_flush_marks_user_even_with_no_matching_reports(aws, monkeypatch):
+    import alerts
+
+    sqs, url = _wire_flush_queue(aws, monkeypatch)
+    sub, claims, _ = _subscribe_via_api(aws)
+    _seed_open_report(aws, sub, with_match=False)
+
+    monkeypatch.setattr(alerts, "sns_client", lambda: _SnsProxy(aws.sns))
+    call(make_event(*GET, claims=claims))
+
+    assert sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10).get("Messages", []) == []
+    assert _users(aws).get_item(Key={"userId": sub}, ConsistentRead=True)["Item"]["flushedAt"].endswith("Z")
+
+
+def test_no_flush_when_queue_not_configured(aws, monkeypatch):
+    # FLUSH_QUEUE_URL unset (the default in tests): confirmation still works, nothing is enqueued,
+    # and the user is NOT marked flushed, so recovery can run once the queue is wired.
+    import alerts
+
+    sub, claims, _ = _subscribe_via_api(aws)
+    _seed_open_report(aws, sub, with_match=True)
+    monkeypatch.setattr(alerts, "sns_client", lambda: _SnsProxy(aws.sns))
+    status, body, _ = call(make_event(*GET, claims=claims))
+    assert status == 200 and body == {"state": "CONFIRMED"}
+    assert "flushedAt" not in (_users(aws).get_item(Key={"userId": sub}, ConsistentRead=True)["Item"])
+
+
+def test_flush_claim_is_atomic_so_concurrent_polls_do_not_double_enqueue(aws, monkeypatch):
+    # Two confirmed polls that both pass the read guard (a real race: the confirmation link opens a
+    # new tab while the app is still mounted) each call the flush. The conditional claim lets only
+    # one win, so the report is enqueued once and the user never gets duplicate first-match emails.
+    import types
+
+    import alerts
+
+    sqs, url = _wire_flush_queue(aws, monkeypatch)
+    sub, claims, _ = _subscribe_via_api(aws)
+    _seed_open_report(aws, sub, with_match=True)
+    caller = types.SimpleNamespace(sub=sub)
+
+    alerts._flush_pending_alerts(caller)  # wins the claim, enqueues once
+    alerts._flush_pending_alerts(caller)  # claim fails -> returns without enqueuing
+
+    messages = sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10).get("Messages", [])
+    assert len(messages) == 1
+
+
+def test_flush_releases_marker_when_enqueue_fails(aws, monkeypatch):
+    # If the enqueue fails after the flushedAt claim, the claim is released so the next poll retries
+    # (the stamp-before-sends ordering must not turn a transient failure into lost recovery).
+    import alerts
+
+    _wire_flush_queue(aws, monkeypatch)
+    sub, claims, _ = _subscribe_via_api(aws)
+    _seed_open_report(aws, sub, with_match=True)
+
+    def _sqs_down():
+        raise RuntimeError("sqs unavailable")
+
+    monkeypatch.setattr(alerts, "sns_client", lambda: _SnsProxy(aws.sns))  # CONFIRMED
+    monkeypatch.setattr(alerts, "sqs_client", _sqs_down)
+
+    status, body, _ = call(make_event(*GET, claims=claims))
+    assert status == 200 and body == {"state": "CONFIRMED"}
+    assert "flushedAt" not in (_users(aws).get_item(Key={"userId": sub}, ConsistentRead=True)["Item"])
+
+
+def test_no_flush_for_subscription_without_recorded_pending(aws, monkeypatch):
+    # A subscription already confirmed before late-confirmation recovery shipped has no pendingSeenAt,
+    # so the first confirmed poll must NOT flush -- its matches were delivered normally, and re-sending
+    # them would be a spurious blast across every such user at deploy.
+    import alerts
+
+    sqs, url = _wire_flush_queue(aws, monkeypatch)
+    sub, claims, _ = _subscribe_via_api(aws)
+    _seed_open_report(aws, sub, with_match=True)
+    _users(aws).update_item(Key={"userId": sub}, UpdateExpression="REMOVE pendingSeenAt")
+
+    monkeypatch.setattr(alerts, "sns_client", lambda: _SnsProxy(aws.sns))  # CONFIRMED
+    status, body, _ = call(make_event(*GET, claims=claims))
+    assert status == 200 and body == {"state": "CONFIRMED"}
+    assert sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10).get("Messages", []) == []
+    assert "flushedAt" not in (_users(aws).get_item(Key={"userId": sub}, ConsistentRead=True)["Item"])
